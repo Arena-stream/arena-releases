@@ -1,0 +1,76 @@
+name: Publish ARENA installer
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Опублікувати ще раз, навіть якщо версія вже є"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Знайти останній реліз ARENA
+        id: src
+        env:
+          GH_TOKEN: ${{ secrets.SCOREBOARD_TOKEN }}
+        run: |
+          set -euo pipefail
+          json=$(gh api repos/reffff21/Scoreboard/releases/latest)
+          tag=$(echo "$json" | jq -r .tag_name)
+          asset=$(echo "$json" | jq -r '[.assets[] | select(.name | test("Setup.*\\.exe$"))][0].name')
+          if [ -z "$asset" ] || [ "$asset" = "null" ]; then echo "Інсталятор у релізі $tag не знайдено"; exit 1; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+          echo "Останній реліз ARENA: $tag ($asset)"
+
+      - name: Перевірити, чи версія вже опублікована
+        id: chk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.src.outputs.tag }}" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Версія ${{ steps.src.outputs.tag }} вже є"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Завантажити інсталятор
+        if: steps.chk.outputs.exists == 'false' || inputs.force
+        env:
+          GH_TOKEN: ${{ secrets.SCOREBOARD_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download "${{ steps.src.outputs.tag }}" -R reffff21/Scoreboard -p "${{ steps.src.outputs.asset }}" -D dl
+          ver="${{ steps.src.outputs.tag }}"; ver="${ver#v}"
+          cp "dl/${{ steps.src.outputs.asset }}" "dl/ARENA-Setup.exe"
+          mv "dl/${{ steps.src.outputs.asset }}" "dl/ARENA-Setup-$ver.exe"
+          ls -la dl
+
+      - name: Опублікувати реліз
+        if: steps.chk.outputs.exists == 'false' || inputs.force
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.src.outputs.tag }}"; ver="${tag#v}"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" dl/ARENA-Setup.exe "dl/ARENA-Setup-$ver.exe" --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" dl/ARENA-Setup.exe "dl/ARENA-Setup-$ver.exe" \
+              -R "$GITHUB_REPOSITORY" --target main --latest \
+              --title "ARENA khmara.stream $ver" \
+              --notes "ARENA khmara.stream $ver для Windows. Детальніше: https://khmara.stream/services/arena"
+          fi
