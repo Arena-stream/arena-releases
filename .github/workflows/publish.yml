@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: publish
@@ -74,3 +75,13 @@ jobs:
               --title "ARENA khmara.stream $ver" \
               --notes "ARENA khmara.stream $ver для Windows. Детальніше: https://khmara.stream/services/arena"
           fi
+
+      - name: Повідомити про збій
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Публікація ARENA не вдалася"
+          body="Автоматична публікація інсталятора зупинилася з помилкою. Журнал: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID — найчастіша причина: ключ SCOREBOARD_TOKEN прострочено або відкликано. Після виправлення закрийте це завдання."
+          open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number -q '.[].number')
+          if [ -z "$open" ]; then gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"; fi
