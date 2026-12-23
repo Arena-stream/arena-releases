@@ -1,0 +1,101 @@
+name: Publish ARENA Vision installer
+
+# Як «Publish ARENA installer», але для ARENA Vision (reffff21/arena-vision).
+# Версії — теги vision-vX.Y.Z (не «latest»: остання версія репозиторію лишається ARENA).
+# Постійне посилання на останню ARENA Vision — реліз із тегом «vision»:
+#   https://github.com/Arena-stream/arena-releases/releases/download/vision/ARENA-Vision-Setup.exe
+
+on:
+  schedule:
+    - cron: "15,45 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Опублікувати ще раз, навіть якщо версія вже є"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Знайти останній реліз ARENA Vision
+        id: src
+        env:
+          GH_TOKEN: ${{ secrets.SCOREBOARD_TOKEN }}
+        run: |
+          set -euo pipefail
+          json=$(gh api repos/reffff21/arena-vision/releases/latest)
+          tag=$(echo "$json" | jq -r .tag_name)
+          asset=$(echo "$json" | jq -r '[.assets[] | select(.name | test("Setup.*\\.exe$"))][0].name')
+          if [ -z "$asset" ] || [ "$asset" = "null" ]; then echo "Інсталятор у релізі $tag не знайдено"; exit 1; fi
+          echo "tag=vision-$tag" >> "$GITHUB_OUTPUT"
+          echo "srctag=$tag" >> "$GITHUB_OUTPUT"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+          echo "Останній реліз ARENA Vision: $tag ($asset)"
+
+      - name: Перевірити, чи версія вже опублікована
+        id: chk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.src.outputs.tag }}" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Версія ${{ steps.src.outputs.tag }} вже є"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Завантажити інсталятор
+        if: steps.chk.outputs.exists == 'false' || inputs.force
+        env:
+          GH_TOKEN: ${{ secrets.SCOREBOARD_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download "${{ steps.src.outputs.srctag }}" -R reffff21/arena-vision -p "${{ steps.src.outputs.asset }}" -D dl
+          ver="${{ steps.src.outputs.srctag }}"; ver="${ver#v}"
+          [ "${{ steps.src.outputs.asset }}" = "ARENA-Vision-Setup-$ver.exe" ] || mv "dl/${{ steps.src.outputs.asset }}" "dl/ARENA-Vision-Setup-$ver.exe"
+          cp "dl/ARENA-Vision-Setup-$ver.exe" "dl/ARENA-Vision-Setup.exe"
+          ls -la dl
+
+      - name: Опублікувати реліз
+        if: steps.chk.outputs.exists == 'false' || inputs.force
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.src.outputs.tag }}"; src="${{ steps.src.outputs.srctag }}"; ver="${src#v}"
+          notes="ARENA Vision $ver для Windows — розпізнавання старого табло арени для ARENA khmara.stream. Детальніше: https://khmara.stream/services/arena"
+          # версія (не «latest» — нею лишається ARENA)
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "dl/ARENA-Vision-Setup-$ver.exe" --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" "dl/ARENA-Vision-Setup-$ver.exe" -R "$GITHUB_REPOSITORY" --target main --latest=false \
+              --title "ARENA Vision $ver" --notes "$notes"
+          fi
+          # постійне посилання: реліз «vision» завжди з останньою версією
+          if gh release view vision -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload vision dl/ARENA-Vision-Setup.exe --clobber -R "$GITHUB_REPOSITORY"
+            gh release edit vision -R "$GITHUB_REPOSITORY" --latest=false --title "ARENA Vision (остання версія: $ver)" --notes "$notes"
+          else
+            gh release create vision dl/ARENA-Vision-Setup.exe -R "$GITHUB_REPOSITORY" --target main --latest=false \
+              --title "ARENA Vision (остання версія: $ver)" --notes "$notes"
+          fi
+
+      - name: Повідомити про збій
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Публікація ARENA Vision не вдалася"
+          body="Автоматична публікація інсталятора ARENA Vision зупинилася з помилкою. Журнал: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID — найчастіша причина: ключ SCOREBOARD_TOKEN не має доступу до reffff21/arena-vision, прострочений або відкликаний. Після виправлення закрийте це завдання."
+          open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number -q '.[].number')
+          if [ -z "$open" ]; then gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"; fi
